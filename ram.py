@@ -154,13 +154,38 @@ def protected_for(mode, base, fg_name):
 
 
 # ---------- background-app scan ----------
-def scan(protected, min_mb=15):
-    """User apps (not Windows system), grouped by name, biggest first.
-    Each item: {'name', 'pids', 'mb', 'windowed'}."""
+# What an app is, and whether it is safe to close while it has no window.
+KINDS = {
+    "steam": ("game launcher", True), "steamwebhelper": ("game launcher", True),
+    "epicgameslauncher": ("game launcher", True), "epicwebhelper": ("game launcher", True),
+    "eadesktop": ("game launcher", True), "eabackgroundservice": ("game launcher", True),
+    "riotclientservices": ("game launcher", True), "battle.net": ("game launcher", True),
+    "discord": ("chat", True), "whatsapp": ("chat", True), "whatsapp.root": ("chat", True),
+    "ms-teams": ("chat", True), "teams": ("chat", True), "slack": ("chat", True), "telegram": ("chat", True),
+    "spotify": ("music", True), "msedge": ("browser in background", True), "opera": ("browser", True),
+    "opera_gx_splash": ("browser", True), "adobecollabsync": ("updater", True), "adobearm": ("updater", True),
+    "microsoftstartfeedprovider": ("widgets news feed", True), "razerappengine": ("peripheral app", True),
+    "spotifylauncher": ("music", True), "phoneexperiencehost": ("Phone Link", True),
+    "wallpaper64": ("live wallpaper · closing it stops it", False),
+    "wallpaper32": ("live wallpaper · closing it stops it", False),
+    "tabtip": ("touch keyboard (Windows)", False),
+    "onedrive": ("cloud sync · may be uploading", False), "googledrivefs": ("cloud sync · may be uploading", False),
+    "dropbox": ("cloud sync · may be uploading", False),
+    "msedgewebview2": ("helper used by other apps", False),
+    "lenovo legion toolkit": ("hardware utility", False), "lenovolegiontoolkit": ("hardware utility", False),
+    "translucenttb": ("taskbar tweak", False), "snippingtool": ("screenshot tool", False),
+}
+IDLE_CPU_SECONDS_PER_HOUR = 30  # barely used the CPU since it started
+
+
+def scan(protected, min_mb=30):
+    """User apps (not Windows system), grouped by name. Safe-to-close apps first, then biggest first.
+    Each item: {'name', 'pids', 'mb', 'windowed', 'kind', 'safe', 'idle', 'hours'}."""
     wins = windowed_pids()
     me_parent = psutil.Process(ME).ppid()
     groups = {}
-    for p in psutil.process_iter(["pid", "name", "exe", "username", "memory_info"]):
+    now = time.time()
+    for p in psutil.process_iter(["pid", "name", "exe", "username", "memory_info", "create_time", "cpu_times"]):
         i = p.info
         n = short(i["name"])
         if i["pid"] in (0, 4, ME, me_parent) or n in protected or n in DOCKER:
@@ -170,12 +195,37 @@ def scan(protected, min_mb=15):
             continue  # system process or another user's process
         mem = i["memory_info"].rss if i["memory_info"] else 0
         g = groups.setdefault(n, {"name": i["name"][:-4] if i["name"].lower().endswith(".exe") else i["name"],
-                                  "pids": [], "mb": 0, "windowed": False, "exe": i["exe"]})
+                                  "pids": [], "mb": 0, "windowed": False, "exe": i["exe"],
+                                  "started": now, "cpu": 0.0, "key": n})
         g["pids"].append(i["pid"])
         g["mb"] += mem / 1024 ** 2
         g["windowed"] |= i["pid"] in wins
-    apps = [g for g in groups.values() if g["mb"] >= min_mb]
-    return sorted(apps, key=lambda g: -g["mb"])
+        g["started"] = min(g["started"], i["create_time"] or now)
+        if i["cpu_times"]:
+            g["cpu"] += i["cpu_times"].user + i["cpu_times"].system
+    apps = []
+    for g in groups.values():
+        if g["mb"] < min_mb:
+            continue
+        # unknown apps are never pre-ticked: only close them if you know what they are
+        g["kind"], g["safe"] = KINDS.get(g["key"], ("unknown app", False))
+        g["hours"] = max(0.0, (now - g["started"]) / 3600)
+        g["idle"] = g["hours"] >= 0.25 and g["cpu"] / g["hours"] < IDLE_CPU_SECONDS_PER_HOUR
+        apps.append(g)
+    return sorted(apps, key=lambda g: (not suggested(g), -g["mb"]))
+
+
+def suggested(app):
+    """Ticked by default: safe kind of app with no open window."""
+    return app["safe"] and not app["windowed"]
+
+
+def reason(app):
+    """Short text under the app name: why it is (or isn't) suggested."""
+    h = app["hours"]
+    age = f"running {h:.0f} h" if h >= 1 else f"running {h * 60:.0f} min"
+    parts = [app["kind"], "window open" if app["windowed"] else ("idle" if app["idle"] else "busy"), age]
+    return " · ".join(parts)
 
 
 def docker_mb():

@@ -14,7 +14,7 @@ from audio import Audio
 from extras import Extras
 from media import AsyncThread, Media
 from devices import Devices
-from usage import Usage
+from usage import Usage, summary
 
 USAGE = Usage(False)  # replaced in Island.__init__; local usage log (usage.jsonl)
 
@@ -29,7 +29,8 @@ WHITE = QColor("#f5f5f7")
 PREV, PLAY, PAUSE, NEXT, STOP = "", "", "", "", ""
 VOL, MUTE, PIN, GEAR = "", "", "", ""
 I_BRIGHT, I_MIC, I_MICOFF, I_BATT, I_CHARGE = "", "", "", "", ""
-I_WARN, I_CHECK, I_KEY, I_DOCKER = "", "", "", ""
+I_STAR = ""
+I_WARN, I_CHECK, I_KEY, I_DOCKER ="", "", "", ""
 MODE_LABEL = {"game": "Game mode", "dev": "Dev mode", "normal": ""}
 
 FONT = "'Segoe UI Variable Text', 'Segoe UI'"
@@ -403,6 +404,10 @@ class Island(QWidget):
         self.glass_ok = False
         self.backdrop = None
         self.tint = GLASS_TINT
+        self.backdrop_at = 0.0  # when the glass was last captured
+        self.medium_count = self.stats_count = 0
+        self.toast_w = SIZES["toast"][0]
+        self.mode_key, self.mode_cache = None, "normal"
         self.hwnd = None
         self.capture_until = 0
 
@@ -438,9 +443,11 @@ class Island(QWidget):
         self.timer(200, self.refresh_backdrop)  # live blur of what is behind the island
         self.timer(500, self.capture_tick)      # end of the screenshot window
         self.audio_devs = None
-        self.timer(1000, self.audio_devices_tick)  # wired/USB earphones, speakers, mics
+        self.timer(2000, self.audio_devices_tick)  # wired/USB earphones, speakers, mics
         self.capture_keys = CaptureKeys(self.on_capture_key)
         self.capture_keys.start()
+        self.timer(3600 * 1000, self.weekly_tick)    # once a week: what Halo did
+        QTimer.singleShot(90 * 1000, self.weekly_tick)
 
         self.setGeometry(self.target("pill"))
         self.show()
@@ -483,6 +490,10 @@ class Island(QWidget):
         """Capture the screen behind the island (the island itself is hidden from capture) and blur it."""
         if not self.glass_ok or not self.isVisible() or self.animating() or self.capture_until:
             return
+        now = time.time()
+        if self.mode in ("pill", "compact", "statpill") and now - self.backdrop_at < 2.0:
+            return  # resting: the bar is tiny, every 2 s is plenty (open views refresh 5x per second)
+        self.backdrop_at = now
         scr = self.screen() or QApplication.primaryScreen()
         sg, r = scr.geometry(), self.geometry()
         pm = scr.grabWindow(0, r.x() - sg.x(), r.y() - sg.y(), r.width(), r.height())
@@ -519,6 +530,8 @@ class Island(QWidget):
 
     def target(self, mode):
         w, h = self.clean_size if mode == "clean" else SIZES[mode]
+        if mode == "toast":
+            w = self.toast_w  # popups grow to fit their text
         g = self.screen_geo()
         return QRect(g.x() + (g.width() - w) // 2, g.y(), w, h)
 
@@ -893,6 +906,13 @@ class Island(QWidget):
         self.t_bar.setVisible(level is not None)
         if level is not None:
             self.t_bar.set(level)
+        # width = margins + icon + text (+ level bar), so long device names and summaries fit
+        width = 28 + 34 + QFontMetrics(self.t_text.font()).horizontalAdvance(text) + (124 if level is not None else 8)
+        new_w = max(300, min(760, width))
+        if self.mode == "toast" and new_w != self.toast_w:
+            self.toast_w = new_w
+            self.setGeometry(self.target("toast"))
+        self.toast_w = new_w
         self.toast_kind = kind
         if self.mode != "toast":
             self.go("toast")
@@ -940,12 +960,42 @@ class Island(QWidget):
                 self.toast(icon, f"{label} {what}", kind="device", ms=2500)
         self.audio_devs = now
 
+    def weekly_tick(self):
+        """Once a week, a short popup with what Halo did (read from the local usage log)."""
+        if not self.cfg.get("record_usage", True):
+            return
+        now = time.time()
+        last = self.cfg.get("last_summary")
+        if last is None:  # first run: start counting from now
+            self.cfg["last_summary"] = now
+            settings.save(self.cfg)
+            return
+        if now - last < 7 * 86400 or self.mode not in ("pill", "compact"):
+            return  # not a week yet, or busy: try again next hour
+        s = summary(last)
+        self.cfg["last_summary"] = now
+        settings.save(self.cfg)
+        if s["events"] < 5:
+            return  # Halo barely ran this week; nothing worth showing
+        parts = [f"opened {s['opens']}×"]
+        if s["gb"] >= 0.1:
+            parts.append(f"freed {s['gb']:.1f} GB")
+        if s["popups"]:
+            parts.append(f"{s['popups']} popups")
+        if s["alerts"]:
+            parts.append(f"{s['alerts']} RAM alerts")
+        self.usage.log("weekly_summary", **s)
+        self.toast(I_STAR, "Your week with Halo  ·  " + "  ·  ".join(parts), kind="summary", ms=9000)
+
     def medium_tick(self):
         mic = self.audio.mic_muted()
         if mic is not None and mic != self.last_mic:
             if self.last_mic is not None:
                 self.toast(I_MICOFF if mic else I_MIC, "Mic off" if mic else "Mic on", kind="mic", ms=1600)
             self.last_mic = mic
+        self.medium_count += 1
+        if self.medium_count % 2:
+            return  # brightness is a slow WMI query: check it every 1.2 s, not every 0.6 s
         b = self.extras.brightness()
         if b is not None and b != self.last_bright:
             if self.last_bright is not None:
@@ -987,8 +1037,15 @@ class Island(QWidget):
         if self.animating():
             return  # the process scan below takes a moment; never during an animation
         s = self.extras.stats()
-        self.names = ram.running_names()
-        mode = ram.detect_mode(self.fg, self.names)
+        self.stats_count += 1
+        if self.mode not in ("pill", "compact", "statpill", "hidden") or self.stats_count % 3 == 0:
+            self.names = ram.running_names()  # process scan for game/dev mode: every 6 s while resting
+            self.mode_key = None
+        key = (self.fg[0], self.fg[3])  # mode only changes when the app in front changes or the scan refreshes
+        if key != self.mode_key:
+            self.mode_key = key
+            self.mode_cache = ram.detect_mode(self.fg, self.names)
+        mode = self.mode_cache
         if mode != self.app_mode:
             self.usage.log("mode", mode=mode, ram=s["ram"])
         self.app_mode = mode
@@ -1018,7 +1075,7 @@ class Island(QWidget):
         if (now - self.high_since < self.cfg["alert_seconds"] or now < self.snooze_until or self.busy
                 or self.mode in ("clean", "alert", "gamealert")):
             return
-        apps = [a for a in ram.scan(self.protected()) if not a["windowed"]]
+        apps = [a for a in ram.scan(self.protected()) if ram.suggested(a)]
         if not apps:
             self.snooze_until = now + 300  # nothing to suggest; check again in 5 min
             return
@@ -1062,22 +1119,27 @@ class Island(QWidget):
         mode = f"  ·  {MODE_LABEL[self.app_mode]}" if self.app_mode != "normal" else ""
         v.addWidget(QLabel(f"<b>Background apps</b><span style='color:#a0a0a8'>   RAM "
                            f"{round(ram.ram_percent())}%{mode}</span>"))
+        v.addWidget(QLabel("Ticked apps are safe to close. Others keep running.", objectName="tiny"))
         v.addSpacing(2)
         apps = ram.scan(self.protected())
         self.clean_rows = []
         box = QWidget()
         lv = QVBoxLayout(box)
         lv.setContentsMargins(0, 0, 6, 0)
-        lv.setSpacing(4)
+        lv.setSpacing(6)
         for a in apps:
             row = QHBoxLayout()
+            col = QVBoxLayout()
+            col.setSpacing(0)
             cb = QCheckBox(a["name"])
-            cb.setChecked(not a["windowed"])
+            cb.setChecked(ram.suggested(a))
             cb.toggled.connect(self.update_close_btn)
-            row.addWidget(cb, 1)
-            if a["windowed"]:
-                row.addWidget(QLabel("open", objectName="tiny"))
-            row.addWidget(QLabel(f"{a['mb']:.0f} MB", objectName="sub"))
+            why = QLabel(ram.reason(a), objectName="tiny")
+            why.setStyleSheet("padding-left: 27px;")  # line up under the app name, past the checkbox
+            col.addWidget(cb)
+            col.addWidget(why)
+            row.addLayout(col, 1)
+            row.addWidget(QLabel(f"{a['mb']:.0f} MB", objectName="sub"), 0, Qt.AlignTop)
             lv.addLayout(row)
             self.clean_rows.append((cb, a))
         if not apps:
@@ -1113,7 +1175,7 @@ class Island(QWidget):
         old.deleteLater()
         self.pages["clean"] = page
         rows = max(1, len(apps))
-        self.clean_size = (460, min(460, 104 + 26 * rows + (36 if dmb > 50 else 0)))
+        self.clean_size = (460, min(500, 124 + 42 * rows + (36 if dmb > 50 else 0)))
         self.go("clean")
 
     def update_close_btn(self):

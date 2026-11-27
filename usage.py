@@ -24,3 +24,34 @@ class Usage:
                     f.write(json.dumps(row, ensure_ascii=False) + "\n")
         except Exception:
             pass  # logging must never break Halo
+
+
+def rows():
+    """All logged events (old file first), each with an extra 't' (epoch seconds)."""
+    out = []
+    for path in (os.path.join(HERE, "usage.1.jsonl"), PATH):
+        if not os.path.exists(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            for line in f:
+                try:
+                    r = json.loads(line)
+                    r["t"] = time.mktime(time.strptime(r["ts"], "%Y-%m-%dT%H:%M:%S"))
+                    out.append(r)
+                except Exception:
+                    pass
+    return out
+
+
+def summary(since):
+    """What Halo did since `since` (epoch): opens, cleanups, GB freed, popups, RAM alerts."""
+    r = [x for x in rows() if x["t"] >= since]
+    cleans = [x for x in r if x["event"] == "clean_done"]
+    return {
+        "events": len(r),
+        "opens": sum(x["event"] == "hover_open" for x in r),
+        "cleanups": len(cleans),
+        "gb": round(sum(x.get("gb", 0) for x in cleans), 2),
+        "popups": sum(x["event"] == "popup" for x in r),
+        "alerts": sum(x["event"] == "alert_shown" for x in r),
+    }
