@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QLabel, QPushButton, QHBox
 
 import ram, settings
 from audio import Audio
-from extras import Extras
+from extras import Extras, BrightnessWatcher
 from media import AsyncThread, Media
 from devices import Devices
 from usage import Usage, summary
@@ -364,6 +364,7 @@ class LevelBar(QWidget):
 
 class Bridge(QObject):
     done = Signal(str, str)  # results from worker threads -> UI thread
+    brightness = Signal(int, str)  # laptop brightness event: percent, panel maker code
 
 
 class Island(QWidget):
@@ -430,6 +431,10 @@ class Island(QWidget):
         self.devices.event.connect(lambda icon, text: self.toast(icon, text, kind="device", ms=3000))
         self.devices.bluetooth.connect(lambda on: self.bt_lbl.setVisible(on))
         self.bridge.done.connect(self.work_done)
+        self.bridge.brightness.connect(self.on_brightness)
+        self.toast_screen = None  # a popup that belongs to one screen (brightness -> the laptop panel)
+        self.bright_watch = BrightnessWatcher(lambda v, maker: self.bridge.brightness.emit(v, maker))
+        self.bright_watch.start()
 
         self.timer(200, self.fast_tick)       # volume, Caps Lock
         self.timer(600, self.medium_tick)     # mic, brightness
@@ -532,19 +537,26 @@ class Island(QWidget):
         w, h = self.clean_size if mode == "clean" else SIZES[mode]
         if mode == "toast":
             w = self.toast_w  # popups grow to fit their text
-        g = self.screen_geo()
+        if mode == "toast" and self.toast_screen in QApplication.screens():
+            g = self.toast_screen.geometry()
+        else:
+            g = self.screen_geo()
         return QRect(g.x() + (g.width() - w) // 2, g.y(), w, h)
 
     def go(self, mode):
         self.mode = mode
         if mode != "toast":
             self.toast_timer.stop()  # an old popup timer must not close the new view
+            self.toast_screen = None
         if not self.isVisible():
             self.setGeometry(self.target("pill"))
             self.show()
             self.setup_window()
         end = self.target(mode)
         self.anim.stop()
+        if QApplication.screenAt(self.geometry().center()) is not QApplication.screenAt(end.center()):
+            # moving to the other screen: start there as a small pill instead of sliding across both screens
+            self.setGeometry(QRect(end.center().x() - 90, end.y(), 180, 7))
         if self.geometry() == end:
             self.anim_done()
         else:
@@ -881,7 +893,7 @@ class Island(QWidget):
         self.rest()
 
     # ---------- popups ----------
-    def toast(self, icon, text, level=None, kind=None, ms=2200):
+    def toast(self, icon, text, level=None, kind=None, ms=2200, screen=None):
         if kind == "device":  # one device can be seen by two watchers (e.g. USB earphones = USB + audio)
             now = time.time()
             self.recent_dev = {t: s for t, s in getattr(self, "recent_dev", {}).items() if now - s < 4}
@@ -892,15 +904,18 @@ class Island(QWidget):
             if kind in ("volume", "brightness"):
                 self._last_level_log = time.time()  # dragging a slider: log once, not 50 times
             self.usage.log("popup", kind=kind or "info", text=text)
-        if self.mode == "toast" and self.toast_kind == kind and kind in ("volume", "brightness"):
-            self.show_toast(icon, text, level, kind, ms)  # just update the bar
-        elif self.mode in ("clean", "alert", "gamealert", "expanded") or (self.mode == "toast" and self.busy):
-            if kind not in ("volume", "brightness"):
+        level_kind = kind in ("volume", "brightness")
+        if self.mode == "toast" and self.toast_kind == kind and level_kind:
+            self.show_toast(icon, text, level, kind, ms, screen)  # just update the bar
+        elif (self.mode in ("clean", "alert", "gamealert") or (self.mode == "expanded" and not level_kind)
+              or (self.mode == "toast" and self.busy)):
+            if not level_kind:  # a stale volume/brightness bar is useless later, so those are not queued
                 self.queue.append((icon, text, level, kind, ms))
-        else:
-            self.show_toast(icon, text, level, kind, ms)
+        else:  # volume/brightness show at once, even while Halo is open
+            self.show_toast(icon, text, level, kind, ms, screen)
 
-    def show_toast(self, icon, text, level=None, kind=None, ms=2200):
+    def show_toast(self, icon, text, level=None, kind=None, ms=2200, screen=None):
+        self.toast_screen = screen
         self.t_icon.setText(icon)
         self.t_text.setText(text)
         self.t_bar.setVisible(level is not None)
@@ -987,12 +1002,23 @@ class Island(QWidget):
         self.usage.log("weekly_summary", **s)
         self.toast(I_STAR, "Your week with Halo  ·  " + "  ·  ".join(parts), kind="summary", ms=9000)
 
+    def on_brightness(self, value, maker):
+        """Brightness event from Windows (instant). The popup goes on the laptop panel's screen."""
+        if value == self.last_bright:
+            return
+        self.last_bright = value
+        panel = next((s for s in QApplication.screens()
+                      if maker and maker.lower() in (s.manufacturer() or "").lower()), None)
+        self.toast(I_BRIGHT, f"{value}%", level=value, kind="brightness", ms=1600, screen=panel)
+
     def medium_tick(self):
         mic = self.audio.mic_muted()
         if mic is not None and mic != self.last_mic:
             if self.last_mic is not None:
                 self.toast(I_MICOFF if mic else I_MIC, "Mic off" if mic else "Mic on", kind="mic", ms=1600)
             self.last_mic = mic
+        if self.bright_watch.ok:
+            return  # brightness arrives as an event; polling is only the fallback
         self.medium_count += 1
         if self.medium_count % 2:
             return  # brightness is a slow WMI query: check it every 1.2 s, not every 0.6 s

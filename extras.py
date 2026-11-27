@@ -1,6 +1,33 @@
 # Extras: brightness, battery, PC stats (CPU/RAM/GPU), Caps Lock.
-import ctypes
+import ctypes, threading
 import psutil
+
+
+class BrightnessWatcher(threading.Thread):
+    """Waits for Windows' 'brightness changed' event for the laptop panel and calls
+    on_change(percent, panel_maker) at once — instant, and no polling.
+    panel_maker is the 3-letter display maker code (e.g. 'BOE'), to find the right screen."""
+
+    def __init__(self, on_change):
+        super().__init__(daemon=True)
+        self.on_change = on_change
+        self.ok = False  # True once the event subscription is running
+
+    def run(self):
+        try:
+            import comtypes, comtypes.client
+            comtypes.CoInitializeEx(comtypes.COINIT_MULTITHREADED)
+            wmi = comtypes.client.CoGetObject("winmgmts:root\\wmi")
+            events = wmi.ExecNotificationQuery("SELECT * FROM WmiMonitorBrightnessEvent")
+            self.ok = True
+            while True:
+                ev = events.NextEvent(-1)  # blocks until the brightness changes
+                instance = str(ev.Properties_["InstanceName"].Value or "")  # DISPLAY\BOE0C1D\...
+                parts = instance.split("\\")
+                maker = parts[1][:3] if len(parts) > 1 else ""
+                self.on_change(int(ev.Properties_["Brightness"].Value), maker)
+        except Exception:
+            self.ok = False  # no laptop panel / WMI events unavailable: Halo falls back to polling
 
 
 class Extras:
