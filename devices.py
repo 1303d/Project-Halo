@@ -8,6 +8,8 @@ USB_IFACE = "{A5DCBF10-6530-11D2-901F-00C04FB951ED}"       # every USB device ex
 USB_SELECTOR = (f'System.Devices.InterfaceClassGuid:="{USB_IFACE}" AND '
                 'System.Devices.InterfaceEnabled:=System.StructuredQueryType.Boolean#True')
 HOST = socket.gethostname().lower()
+BT_GONE_SECONDS = 8   # a Bluetooth device must be gone this long before "disconnected" shows
+BT_COOLDOWN = 60      # at most one "connected" popup per device per minute
 
 # Segoe Fluent Icons glyphs
 USB, DRIVE, BT = "", "", ""
@@ -36,18 +38,48 @@ class Devices(QObject):
         super().__init__()
         runner.submit(self._poll())
 
+    def _bluetooth_changes(self, bt_now, t):
+        """Debounced Bluetooth popups. Low-energy devices (keyboards, mice) drop the link when idle and
+        reconnect on the next keypress; the query also fails now and then. So:
+        - 'disconnected' only after the device has been gone for BT_GONE_SECONDS
+        - coming back within that time = a flicker: no popup at all
+        - at most one 'connected' popup per device per BT_COOLDOWN seconds"""
+        if self.bt_shown is None:  # first round only learns what is already connected
+            self.bt_shown = dict(bt_now)
+            return
+        for k, (name, bat) in bt_now.items():
+            self.bt_gone.pop(k, None)  # back (or never left)
+            if k not in self.bt_shown:
+                self.bt_shown[k] = (name, bat)
+                if t - self.bt_last.get(k, float("-inf")) >= BT_COOLDOWN:
+                    self.bt_last[k] = t
+                    self.bt_silent.discard(k)
+                    extra = f"  ·  {bat}%" if bat is not None else ""
+                    self.event.emit(icon_for(name), f"{name} connected{extra}")
+                else:
+                    self.bt_silent.add(k)  # muted reconnect -> its next disconnect is muted too
+        for k in list(self.bt_shown.keys() - bt_now.keys()):
+            first = self.bt_gone.setdefault(k, t)
+            if t - first >= BT_GONE_SECONDS:
+                name, _ = self.bt_shown.pop(k)
+                del self.bt_gone[k]
+                if k in self.bt_silent:
+                    self.bt_silent.discard(k)
+                else:
+                    self.event.emit(icon_for(name), f"{name} disconnected")
+
     async def _poll(self):
         known = None
         pending = []  # USB events held a moment, so a USB drive can be merged with its drive letter
+        self.bt_shown, self.bt_gone, self.bt_last, self.bt_silent = None, {}, {}, set()
         bt_on = None
         tick = 0
         while True:
             now = {}
             try:
-                now.update(await self._bluetooth_devices())
+                self._bluetooth_changes(await self._bluetooth_devices(), time.time())
             except Exception:
-                if known:  # keep last BT state on a failed query (avoids fake "disconnected")
-                    now.update({k: v for k, v in known.items() if k.startswith("bt:")})
+                pass  # a failed query is not a disconnect
             try:
                 now.update(await self._usb_devices())
             except Exception:
@@ -62,10 +94,7 @@ class Devices(QObject):
                 changes = [(k, now[k], "connected") for k in now.keys() - known.keys()] + \
                           [(k, known[k], "disconnected") for k in known.keys() - now.keys()]
                 for k, (name, bat), what in changes:
-                    if k.startswith("bt:"):
-                        extra = f"  ·  {bat}%" if bat is not None and what == "connected" else ""
-                        self.event.emit(icon_for(name), f"{name} {what}{extra}")
-                    elif k.startswith("usbdev:"):
+                    if k.startswith("usbdev:"):
                         pending.append((t, name, what))
                 for k, (letter, _), what in changes:
                     if k.startswith("drive:"):

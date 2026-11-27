@@ -15,6 +15,7 @@ DEFAULTS = {
     "snooze_minutes": 15,
     "stats_pill_in_game": False, # keep a tiny CPU/GPU/RAM pill visible while gaming
     "glass": True,               # see-through blurred background (iOS-style glass)
+    "record_usage": True,        # local usage log (usage.jsonl) to improve Halo; never sent anywhere
     "start_with_windows": True,
     # Apps the cleaner never suggests (process names, without .exe)
     "protected": ["claude", "brave", "explorer", "WindowsTerminal", "Code", "NVIDIA Overlay",
@@ -89,6 +90,9 @@ class SettingsDialog(QDialog):
         form.addRow(self.pill)
         self.glass = QCheckBox("Glass effect (hides the island from screenshots)", checked=cfg.get("glass", True))
         form.addRow(self.glass)
+        self.usage = QCheckBox("Record usage on this PC (usage.jsonl, never sent anywhere)",
+                               checked=cfg.get("record_usage", True))
+        form.addRow(self.usage)
         self.startup = QCheckBox("Start with Windows", checked=cfg["start_with_windows"])
         form.addRow(self.startup)
 
@@ -119,6 +123,7 @@ class SettingsDialog(QDialog):
         c["snooze_minutes"] = self.snooze.value()
         c["stats_pill_in_game"] = self.pill.isChecked()
         c["glass"] = self.glass.isChecked()
+        c["record_usage"] = self.usage.isChecked()
         c["start_with_windows"] = self.startup.isChecked()
         c["protected"] = [l.strip() for l in self.protected.toPlainText().splitlines() if l.strip()]
         c["shortcuts"] = [[p.strip() for p in l.split("|", 1)]

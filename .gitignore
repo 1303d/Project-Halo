@@ -6,4 +6,5 @@ __pycache__/
 # Local, per-user files
 config.json
 halo.log
+usage*.jsonl
 check.png

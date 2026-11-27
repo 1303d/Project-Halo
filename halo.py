@@ -14,6 +14,9 @@ from audio import Audio
 from extras import Extras
 from media import AsyncThread, Media
 from devices import Devices
+from usage import Usage
+
+USAGE = Usage(False)  # replaced in Island.__init__; local usage log (usage.jsonl)
 
 # Every view is a flat, wide rectangle attached to the top edge (like Dynamic Edge).
 SIZES = {"pill": (180, 7), "compact": (210, 30), "expanded": (800, 92), "toast": (360, 38),
@@ -157,6 +160,8 @@ def make_check_png():
 
 def button(text, slot=None, tip="", name=None):
     b = QPushButton(text)
+    label = tip or text.strip()
+    b.clicked.connect(lambda: USAGE.log("click", button=label))  # every button click goes to the usage log
     if slot:
         b.clicked.connect(slot)
     if tip:
@@ -369,6 +374,10 @@ class Island(QWidget):
         self.setStyleSheet(STYLE.replace("CHECK_PNG", make_check_png()))
 
         self.cfg = settings.load()
+        global USAGE
+        USAGE = self.usage = Usage(self.cfg.get("record_usage", True))
+        self.usage.log("start", screens=len(QApplication.screens()))
+        self.opened_at = 0.0
         self.audio, self.extras = Audio(), Extras()
         self.runner = AsyncThread()
         self.media = Media(self.runner)
@@ -622,6 +631,9 @@ class Island(QWidget):
         self.hover = True
         self.collapse_timer.stop()
         if self.mode in ("pill", "compact", "statpill"):
+            self.opened_at = time.time()
+            self.usage.log("hover_open", mode=self.app_mode, playing=bool(self.media_state.get("playing")),
+                           app=self.media_state.get("app", ""))
             self.go("expanded")
             QTimer.singleShot(300, self.stats_tick)  # after the animation, so it can't cause a hitch
 
@@ -633,6 +645,9 @@ class Island(QWidget):
     def collapse_check(self):
         if self.mode == "expanded" and not self.pinned and not self.geometry().contains(QCursor.pos()):
             self.hover = False
+            if self.opened_at:
+                self.usage.log("collapse", seconds=round(time.time() - self.opened_at, 1))
+                self.opened_at = 0.0
             self.rest()
 
     # ---------- pages ----------
@@ -759,7 +774,8 @@ class Island(QWidget):
         h.addWidget(self.a_text, 1)
         h.addWidget(button("Not now", self.snooze))
         h.addWidget(button("Choose…", self.open_clean))
-        h.addWidget(button("Close all", lambda: self.start_close(self.alert_apps), name="accent"))
+        h.addWidget(button("Close all", lambda: (self.usage.log("alert_action", action="close_all"),
+                                                 self.start_close(self.alert_apps)), name="accent"))
         return page
 
     def build_gamealert(self):
@@ -845,6 +861,7 @@ class Island(QWidget):
     def open_settings(self):
         dlg = settings.SettingsDialog(self.cfg)
         if dlg.exec():
+            self.usage.enabled = self.cfg.get("record_usage", True)
             self.build_shortcuts()
             self.setup_window()
             self.backdrop = None
@@ -858,6 +875,10 @@ class Island(QWidget):
             if text in self.recent_dev:
                 return
             self.recent_dev[text] = now
+        if kind not in ("volume", "brightness") or time.time() - getattr(self, "_last_level_log", 0) > 3:
+            if kind in ("volume", "brightness"):
+                self._last_level_log = time.time()  # dragging a slider: log once, not 50 times
+            self.usage.log("popup", kind=kind or "info", text=text)
         if self.mode == "toast" and self.toast_kind == kind and kind in ("volume", "brightness"):
             self.show_toast(icon, text, level, kind, ms)  # just update the bar
         elif self.mode in ("clean", "alert", "gamealert", "expanded") or (self.mode == "toast" and self.busy):
@@ -967,7 +988,10 @@ class Island(QWidget):
             return  # the process scan below takes a moment; never during an animation
         s = self.extras.stats()
         self.names = ram.running_names()
-        self.app_mode = ram.detect_mode(self.fg, self.names)
+        mode = ram.detect_mode(self.fg, self.names)
+        if mode != self.app_mode:
+            self.usage.log("mode", mode=mode, ram=s["ram"])
+        self.app_mode = mode
         self.ram_btn.setText(f"RAM {s['ram']}%  ·  Clean")
         parts = [f"CPU {s['cpu']}%"]
         if s["gpu"] is not None:
@@ -1000,6 +1024,7 @@ class Island(QWidget):
             return
         self.alert_apps = apps
         total = sum(a["mb"] for a in apps) / 1024
+        self.usage.log("alert_shown", ram=round(pct), mode=self.app_mode, apps=len(apps), gb=round(total, 2))
         if self.app_mode == "game":
             self.g_btn.setText(f"RAM {round(pct)}%  ·  {total:.1f} GB in background  ·  Clean")
             self.alert_timer.start(12000)
@@ -1013,15 +1038,22 @@ class Island(QWidget):
             self.go("alert")
 
     def snooze(self):
+        self._snooze("not_now")
+
+    def _snooze(self, action):
+        self.usage.log("alert_action", action=action)
         self.alert_timer.stop()
         self.snooze_until = time.time() + self.cfg["snooze_minutes"] * 60
         self.rest()
 
     def alert_timeout(self):
         if self.mode in ("alert", "gamealert"):
-            self.snooze()
+            self._snooze("timeout")
 
     def open_clean(self):
+        if self.mode in ("alert", "gamealert"):
+            self.usage.log("alert_action", action="choose")
+        self.usage.log("clean_open", source=self.mode, mode=self.app_mode, ram=round(ram.ram_percent()))
         self.alert_timer.stop()
         self.docker_confirm = False
         page = QWidget()
@@ -1071,7 +1103,7 @@ class Island(QWidget):
         btns = QHBoxLayout()
         btns.addStretch()
         btns.addWidget(button("Cancel", self.rest))
-        self.close_btn = button("", self.close_selected, name="accent")
+        self.close_btn = button("", self.close_selected, "Close selected apps", "accent")
         btns.addWidget(self.close_btn)
         v.addLayout(btns)
         self.update_close_btn()
@@ -1098,8 +1130,11 @@ class Island(QWidget):
         self.busy = True
         self.show_toast(I_CHECK, f"Closing {len(apps)} apps…", ms=60000)
 
+        mode = self.app_mode
+
         def work():
             freed = ram.close_apps(apps)
+            self.usage.log("clean_done", apps=[a["name"] for a in apps], gb=round(freed, 2), mode=mode)
             self.bridge.done.emit(I_CHECK, f"Closed {len(apps)} apps · {freed:.1f} GB freed")
         threading.Thread(target=work, daemon=True).start()
 
@@ -1113,6 +1148,7 @@ class Island(QWidget):
 
         def work():
             freed = ram.stop_docker()
+            self.usage.log("docker_stop", gb=round(freed, 2))
             self.bridge.done.emit(I_DOCKER, f"Docker stopped · {freed:.1f} GB freed")
         threading.Thread(target=work, daemon=True).start()
 
