@@ -1,0 +1,9 @@
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# Local, per-user files
+config.json
+halo.log
+check.png
