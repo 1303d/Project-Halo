@@ -29,8 +29,8 @@
 | **Design** | ★★★★★ | Live liquid-glass blur, rim light, edge "lens" effect, cover-art colors |
 | **Smoothness** | ★★★★★ | Animations run at the display's refresh rate — **254 fps on a 240 Hz panel** |
 | **Usefulness** | ★★★★★ | Smart RAM cleaner with game / dev modes is the killer feature |
-| **Performance** | ★★★★☆ | **~125 MB RAM, ~3–4 % of one CPU core** — half of the app it replaced, but Qt isn't tiny |
-| **Setup** | ★★★☆☆ | Needs Python and a terminal today — no installer yet |
+| **Performance** | ★★★★☆ | **~110 MB RAM, ~3–5 % of one CPU core** — half of the app it replaced, but Qt isn't tiny |
+| **Setup** | ★★★★☆ | Download, unzip, double-click `Halo.exe` — no Python needed. Not code-signed yet |
 
 ---
 
@@ -64,8 +64,10 @@ When RAM stays above **80 %** for 30 seconds, Halo drops down with a short, hone
 
 ![Clean view](docs/clean.png)
 
-- 🔴 **red ✓** = will close &nbsp;·&nbsp; 🟢 **green** = keep. Apps with an open window start as *keep*.
-- Windows system processes are **never** listed.
+- 🔴 **red ✓** = will close &nbsp;·&nbsp; 🟢 **green** = keep.
+- Every app shows **why** it's listed — *"game launcher · idle · running 3 h"*, *"cloud sync · may be uploading"*.
+- Only **known-safe** apps without a window start ticked. Unknown apps, cloud sync, helpers other apps rely on, and your live wallpaper start as *keep*.
+- Windows system processes are **never** listed, and apps under 30 MB are hidden.
 - Apps close politely first (like clicking ✕); force-close only after 3 seconds.
 
 **It reads the room:**
@@ -99,14 +101,16 @@ Halo shows it on its own line ("Docker / WSL · 3.2 GB"), stops it cleanly with 
 
 **Reliability** — a small watchdog restarts Halo within 2 seconds if it ever crashes, and native crashes are written to a log with the exact location.
 
+**Weekly summary** — once a week: *"Your week with Halo · opened 28× · freed 3.2 GB · 41 popups"*, straight from the local usage log.
+
 ---
 
 ## Pros and cons
 
 | 👍 Pros | 👎 Cons |
 |---|---|
-| Liquid-glass look that actually reads well on bright wallpapers | No installer yet — needs Python |
-| Animations at 120 / 240 Hz, not stuck at 60 | ~125 MB RAM: better than the competition, but Qt has a floor |
+| Liquid-glass look that actually reads well on bright wallpapers | Not code-signed: Windows SmartScreen asks once on first run |
+| Animations at 120 / 240 Hz, not stuck at 60 | ~110 MB RAM: better than the competition, but Qt has a floor |
 | RAM cleaner that understands games and Docker | NVIDIA-only GPU stats |
 | Asks before closing anything | Windows 11 only |
 | Names every device you plug in | Hidden from screen *recordings* while the glass effect is on (screenshots work) |
@@ -125,14 +129,25 @@ Halo shows it on its own line ("Docker / WSL · 3.2 GB"), stops it cleanly with 
 | **Processes** | `psutil` |
 | **GPU** | NVIDIA NVML |
 | **Glass** | Captures the screen behind the window (`WDA_EXCLUDEFROMCAPTURE`) and blurs it live |
-| **Memory** | ~125 MB |
-| **CPU (idle, music playing)** | ~3–4 % of one core |
+| **Memory** | ~110 MB (+ ~28 MB watchdog) |
+| **CPU (resting)** | ~3–5 % of one core |
+| **Start-up** | ~1.5 s after sign-in (Task Scheduler logon task) |
 | **Animation** | Display refresh rate (measured 125 fps @ 120 Hz, 254 fps @ 240 Hz) |
 | **Privacy** | Usage log stays on your PC (`usage.jsonl`), can be turned off |
 
 ---
 
 ## Try it
+
+### Download (no Python needed)
+
+1. Download **[Halo-windows-x64.zip](https://github.com/1303d/Project-Halo/releases/latest/download/Halo-windows-x64.zip)** from the [latest release](https://github.com/1303d/Project-Halo/releases/latest).
+2. Unzip it anywhere you like, e.g. `C:\Users\<you>\Apps\Halo`.
+3. Double-click **`Halo.exe`**. Halo isn't code-signed yet, so Windows SmartScreen may say *"Windows protected your PC"* — click **More info → Run anyway** (once).
+
+Settings and logs live in `%LOCALAPPDATA%\Halo`.
+
+### From source
 
 ```powershell
 git clone https://github.com/1303d/Project-Halo.git
@@ -142,7 +157,20 @@ python -m venv .venv
 .venv\Scripts\pythonw run_halo.pyw
 ```
 
-Halo registers a sign-in task (Task Scheduler) on first run, so it is up seconds after you log in — turn that off in ⚙ **Settings**, where you can also set the RAM alert level, your "never close" list, shortcuts, and the glass effect.
+Either way, Halo registers a sign-in task (Task Scheduler) on first run, so it is up seconds after you log in — turn that off in ⚙ **Settings**, where you can also set the RAM alert level, your "never close" list, shortcuts, and the glass effect.
+
+<details>
+<summary><b>Build Halo.exe yourself</b></summary>
+
+```powershell
+.venv\Scripts\pip install pyinstaller
+.venv\Scripts\python make_icon.py
+.venv\Scripts\pyinstaller halo_app.py --name Halo --onedir --windowed --icon halo.ico --exclude-module tkinter
+```
+
+The app is in `dist\Halo\`. A folder build (not one-file) is on purpose: one-file exes unpack themselves on every launch, which slows start-up.
+
+</details>
 
 <details>
 <summary><b>Under the hood</b></summary>
@@ -150,7 +178,10 @@ Halo registers a sign-in task (Task Scheduler) on first run, so it is up seconds
 | File | Job |
 |---|---|
 | `halo.py` | Window, views, animation, glass, popups, cleaner UI |
-| `run_halo.pyw` | Watchdog — starts Halo, restarts it after a crash |
+| `run_halo.pyw` | Starts Halo from source under the watchdog |
+| `watchdog.py` | Restarts Halo after a crash (no Qt, so it stays tiny) |
+| `halo_app.py` | Entry point of `Halo.exe` (watchdog + notch in one exe) |
+| `make_icon.py`, `halo.ico` | App icon |
 | `media.py` | Now playing and media controls |
 | `devices.py` | Bluetooth, USB devices, USB drives |
 | `audio.py` | Volume, mute, mic, audio devices |

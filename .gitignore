@@ -8,3 +8,8 @@ config.json
 halo.log
 usage*.jsonl
 check.png
+
+# PyInstaller
+build/
+dist/
+*.spec

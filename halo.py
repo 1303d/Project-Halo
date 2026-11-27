@@ -146,7 +146,7 @@ def blur_image(img, w, h):
 
 def make_check_png():
     """Draw a small white tick for the 'will close' checkbox; returns its path for the stylesheet."""
-    path = os.path.join(settings.HERE, "check.png")
+    path = os.path.join(settings.DATA, "check.png")
     if not os.path.exists(path):
         pm = QPixmap(32, 32)
         pm.fill(Qt.transparent)
@@ -1223,14 +1223,14 @@ class Island(QWidget):
 def log_errors(kind, value, tb):
     """pythonw has no console, so write crashes to halo.log."""
     import traceback
-    with open(os.path.join(settings.HERE, "halo.log"), "a", encoding="utf-8") as f:
+    with open(os.path.join(settings.DATA, "halo.log"), "a", encoding="utf-8") as f:
         f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + "".join(traceback.format_exception(kind, value, tb)))
 
 
 def main():
     sys.excepthook = log_errors
     import faulthandler  # native crashes (inside Qt/ctypes) also go to halo.log
-    faulthandler.enable(open(os.path.join(settings.HERE, "halo.log"), "a", encoding="utf-8"), all_threads=True)
+    faulthandler.enable(open(os.path.join(settings.DATA, "halo.log"), "a", encoding="utf-8"), all_threads=True)
     # Only one island at a time.
     ctypes.windll.kernel32.CreateMutexW(None, False, "Local\\HaloDhanushMutex")
     if ctypes.windll.kernel32.GetLastError() == 183:  # ERROR_ALREADY_EXISTS

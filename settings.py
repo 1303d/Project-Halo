@@ -4,7 +4,11 @@ from PySide6.QtWidgets import (QDialog, QFormLayout, QSpinBox, QCheckBox, QCombo
                                QDialogButtonBox, QPushButton, QMessageBox, QApplication)
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-CONFIG = os.path.join(HERE, "config.json")
+FROZEN = getattr(sys, "frozen", False)  # running as the packaged Halo.exe
+# Settings, logs and usage data: next to the code when run from source, in %LOCALAPPDATA%\Halo for Halo.exe.
+DATA = os.path.join(os.environ["LOCALAPPDATA"], "Halo") if FROZEN else HERE
+os.makedirs(DATA, exist_ok=True)
+CONFIG = os.path.join(DATA, "config.json")
 STARTUP_LNK = os.path.join(os.environ["APPDATA"], r"Microsoft\Windows\Start Menu\Programs\Startup\Halo.lnk")
 WSLCONFIG = os.path.join(os.path.expanduser("~"), ".wslconfig")
 
@@ -69,10 +73,14 @@ def set_startup(on):
     if not on:
         _powershell(f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue")
         return
-    pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    watchdog = os.path.join(HERE, "run_halo.pyw")  # restarts Halo after a crash
+    if FROZEN:  # Halo.exe runs its own watchdog
+        exe, arg, cwd = sys.executable, "", os.path.dirname(sys.executable)
+    else:       # source: pythonw + run_halo.pyw (restarts Halo after a crash)
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+        arg, cwd = '"' + os.path.join(HERE, "run_halo.pyw") + '"', HERE
+    argument = f" -Argument '{arg}'" if arg else ""
     result = _powershell(
-        f"$a = New-ScheduledTaskAction -Execute '{pythonw}' -Argument '\"{watchdog}\"' -WorkingDirectory '{HERE}'; "
+        f"$a = New-ScheduledTaskAction -Execute '{exe}'{argument} -WorkingDirectory '{cwd}'; "
         "$t = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"; "
         # priority 4 = normal (tasks default to 7, below normal); no time limit; works on battery
         "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "

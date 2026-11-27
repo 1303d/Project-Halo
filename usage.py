@@ -1,8 +1,11 @@
 # Local usage log: what the user does with Halo, so it can be improved later.
 # Stays on this PC (usage.jsonl next to the code). Nothing is sent anywhere. No media titles are recorded.
-import json, os, threading, time
+import json, os, sys, threading, time
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+# same place as settings.DATA: next to the code from source, %LOCALAPPDATA%\Halo for Halo.exe
+HERE = (os.path.join(os.environ["LOCALAPPDATA"], "Halo") if getattr(sys, "frozen", False)
+        else os.path.dirname(os.path.abspath(__file__)))
+os.makedirs(HERE, exist_ok=True)
 PATH = os.path.join(HERE, "usage.jsonl")
 MAX_BYTES = 5 * 1024 * 1024  # rotate at 5 MB (keeps one old file: usage.1.jsonl)
 
