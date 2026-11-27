@@ -141,6 +141,8 @@ class Devices(QObject):
         for cls in (BluetoothDevice, BluetoothLEDevice):
             sel = cls.get_device_selector_from_connection_status(BluetoothConnectionStatus.CONNECTED)
             for di in await DeviceInformation.find_all_async(sel, [BATTERY_KEY]):
+                if not (di.name or "").strip():
+                    continue  # nameless BLE gadgets nearby blink in and out every minute; nothing useful to show
                 bat = None
                 try:
                     v = di.properties.lookup(BATTERY_KEY)
