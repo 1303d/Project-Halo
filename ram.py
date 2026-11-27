@@ -237,28 +237,50 @@ def docker_mb():
 
 
 # ---------- closing ----------
+def _alive(p):
+    try:
+        return p.is_running() and p.status() != psutil.STATUS_ZOMBIE
+    except psutil.Error:
+        return False  # gone, or we may not even look at it (handled when killing)
+
+
 def close_apps(apps):
-    """Close apps politely, force-close after 3 s. Returns GB freed."""
+    """Close apps politely, force-close after 3 s. Returns (GB freed, names that could not be closed).
+    Each process is handled on its own: one app running as admin must never block the others.
+    (psutil.wait_procs raised AccessDenied on such an app and stopped everything.)"""
     before = free_gb()
-    pids = {pid for a in apps for pid in a["pids"]}
+    name_of = {pid: a["name"] for a in apps for pid in a["pids"]}
     for a in apps:
         if a["name"].lower() == "steam" and a.get("exe"):
-            subprocess.Popen([a["exe"], "-shutdown"], creationflags=NO_WINDOW)
-    _post_close(pids)
+            try:
+                subprocess.Popen([a["exe"], "-shutdown"], creationflags=NO_WINDOW)
+            except Exception:
+                pass
+    try:
+        _post_close(set(name_of))
+    except Exception:
+        pass
     procs = []
-    for pid in pids:
+    for pid in name_of:
         try:
             procs.append(psutil.Process(pid))
-        except psutil.NoSuchProcess:
+        except psutil.Error:
             pass
-    _, alive = psutil.wait_procs(procs, timeout=3)
-    for p in alive:
+    deadline = time.time() + 3
+    while time.time() < deadline and any(_alive(p) for p in procs):
+        time.sleep(0.2)
+    failed = set()
+    for p in procs:
+        if not _alive(p):
+            continue
         try:
             p.kill()
-        except Exception:
+        except psutil.NoSuchProcess:
             pass
+        except Exception:
+            failed.add(name_of[p.pid])  # usually: the app runs as administrator
     time.sleep(1.5)
-    return max(0.0, free_gb() - before)
+    return max(0.0, free_gb() - before), sorted(failed)
 
 
 def stop_docker():

@@ -1148,28 +1148,31 @@ class Island(QWidget):
         v.addWidget(QLabel("Ticked apps are safe to close. Others keep running.", objectName="tiny"))
         v.addSpacing(2)
         apps = ram.scan(self.protected())
+        safe = [a for a in apps if ram.suggested(a)]
+        others = [a for a in apps if not ram.suggested(a)]
         self.clean_rows = []
         box = QWidget()
         lv = QVBoxLayout(box)
         lv.setContentsMargins(0, 0, 6, 0)
-        lv.setSpacing(6)
-        for a in apps:
-            row = QHBoxLayout()
-            col = QVBoxLayout()
-            col.setSpacing(0)
-            cb = QCheckBox(a["name"])
-            cb.setChecked(ram.suggested(a))
-            cb.toggled.connect(self.update_close_btn)
-            why = QLabel(ram.reason(a), objectName="tiny")
-            why.setStyleSheet("padding-left: 27px;")  # line up under the app name, past the checkbox
-            col.addWidget(cb)
-            col.addWidget(why)
-            row.addLayout(col, 1)
-            row.addWidget(QLabel(f"{a['mb']:.0f} MB", objectName="sub"), 0, Qt.AlignTop)
-            lv.addLayout(row)
-            self.clean_rows.append((cb, a))
-        if not apps:
-            lv.addWidget(QLabel("Nothing to close", objectName="sub"))
+        lv.setSpacing(4)
+        for a in safe:
+            self.add_clean_row(lv, a)
+        # apps that are not safe to close by default stay folded away, so the list stays short
+        self.more_rows = QWidget()
+        ml = QVBoxLayout(self.more_rows)
+        ml.setContentsMargins(0, 0, 0, 0)
+        ml.setSpacing(4)
+        for a in others:
+            self.add_clean_row(ml, a)
+        self.more_count = len(others)
+        if others:
+            self.more_btn = button(f"Show {len(others)} more ▸", self.toggle_more, name="flat")
+            self.more_btn.setStyleSheet("text-align: left; padding: 0; color: rgba(235, 235, 245, 190);")
+            lv.addWidget(self.more_btn)
+            lv.addWidget(self.more_rows)
+            self.more_rows.hide()
+        if not safe:
+            lv.insertWidget(0, QLabel("Nothing safe to close right now — your RAM is fine.", objectName="sub"))
         lv.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -1200,8 +1203,36 @@ class Island(QWidget):
         self.stack.replaceWidget(old, page)
         old.deleteLater()
         self.pages["clean"] = page
-        rows = max(1, len(apps))
-        self.clean_size = (460, min(500, 124 + 42 * rows + (36 if dmb > 50 else 0)))
+        self.clean_extra = (26 if others else 0) + (36 if dmb > 50 else 0)
+        self.clean_base_rows = max(1, len(safe))
+        self.clean_size = (460, self.clean_height(self.clean_base_rows))
+        self.go("clean")
+
+    def clean_height(self, rows):
+        return min(440, 112 + 40 * rows + self.clean_extra)
+
+    def add_clean_row(self, layout, a):
+        row = QHBoxLayout()
+        col = QVBoxLayout()
+        col.setSpacing(0)
+        cb = QCheckBox(a["name"])
+        cb.setChecked(ram.suggested(a))
+        cb.toggled.connect(self.update_close_btn)
+        why = QLabel(ram.reason(a), objectName="tiny")
+        why.setStyleSheet("padding-left: 27px;")  # line up under the app name, past the checkbox
+        col.addWidget(cb)
+        col.addWidget(why)
+        row.addLayout(col, 1)
+        row.addWidget(QLabel(f"{a['mb']:.0f} MB", objectName="sub"), 0, Qt.AlignTop)
+        layout.addLayout(row)
+        self.clean_rows.append((cb, a))
+
+    def toggle_more(self):
+        show = not self.more_rows.isVisible()
+        self.more_rows.setVisible(show)
+        self.more_btn.setText(f"Hide the other {self.more_count} ▾" if show else f"Show {self.more_count} more ▸")
+        rows = self.clean_base_rows + (self.more_count if show else 0)
+        self.clean_size = (460, self.clean_height(rows))
         self.go("clean")
 
     def update_close_btn(self):
@@ -1215,29 +1246,54 @@ class Island(QWidget):
 
     def start_close(self, apps):
         self.alert_timer.stop()
-        self.busy = True
+        self.set_busy()
         self.show_toast(I_CHECK, f"Closing {len(apps)} apps…", ms=60000)
 
         mode = self.app_mode
 
         def work():
-            freed = ram.close_apps(apps)
-            self.usage.log("clean_done", apps=[a["name"] for a in apps], gb=round(freed, 2), mode=mode)
-            self.bridge.done.emit(I_CHECK, f"Closed {len(apps)} apps · {freed:.1f} GB freed")
+            freed, failed = 0.0, []
+            try:
+                freed, failed = ram.close_apps(apps)
+            except Exception as e:
+                log_errors(type(e), e, e.__traceback__)
+            finally:  # always report back, so the popup can never get stuck
+                done = len(apps) - len(failed)
+                self.usage.log("clean_done", apps=[a["name"] for a in apps], gb=round(freed, 2), mode=mode,
+                               failed=failed)
+                text = f"Closed {done} apps · {freed:.1f} GB freed"
+                if failed:
+                    text += f" · {len(failed)} need admin ({', '.join(failed[:2])})"
+                self.bridge.done.emit(I_CHECK, text)
         threading.Thread(target=work, daemon=True).start()
+
+    def set_busy(self):
+        """Busy with a background job. A safety timer frees the island if the job never reports back."""
+        self.busy = True
+        self.busy_token = token = object()
+        QTimer.singleShot(150 * 1000, lambda: self.busy_timeout(token))
+
+    def busy_timeout(self, token):
+        if self.busy and self.busy_token is token:
+            self.work_done(I_WARN, "That took too long — some apps may still be running")
 
     def docker_click(self):
         if not self.docker_confirm:  # two-click confirm
             self.docker_confirm = True
             self.docker_btn.setText("Containers will stop — click again")
             return
-        self.busy = True
+        self.set_busy()
         self.show_toast(I_DOCKER, "Stopping Docker…", ms=120000)
 
         def work():
-            freed = ram.stop_docker()
-            self.usage.log("docker_stop", gb=round(freed, 2))
-            self.bridge.done.emit(I_DOCKER, f"Docker stopped · {freed:.1f} GB freed")
+            freed = 0.0
+            try:
+                freed = ram.stop_docker()
+            except Exception as e:
+                log_errors(type(e), e, e.__traceback__)
+            finally:
+                self.usage.log("docker_stop", gb=round(freed, 2))
+                self.bridge.done.emit(I_DOCKER, f"Docker stopped · {freed:.1f} GB freed")
         threading.Thread(target=work, daemon=True).start()
 
     def work_done(self, icon, text):
@@ -1255,6 +1311,7 @@ def log_errors(kind, value, tb):
 
 def main():
     sys.excepthook = log_errors
+    threading.excepthook = lambda a: log_errors(a.exc_type, a.exc_value, a.exc_traceback)  # background jobs too
     import faulthandler  # native crashes (inside Qt/ctypes) also go to halo.log
     faulthandler.enable(open(os.path.join(settings.DATA, "halo.log"), "a", encoding="utf-8"), all_threads=True)
     # Only one island at a time.
