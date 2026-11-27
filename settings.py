@@ -1,5 +1,5 @@
-# Settings: config.json load/save, the settings window, Start-with-Windows shortcut, Docker memory cap.
-import json, os, sys
+# Settings: config.json load/save, the settings window, Start-with-Windows task, Docker memory cap.
+import json, os, subprocess, sys
 from PySide6.QtWidgets import (QDialog, QFormLayout, QSpinBox, QCheckBox, QComboBox, QPlainTextEdit,
                                QDialogButtonBox, QPushButton, QMessageBox, QApplication)
 
@@ -48,19 +48,39 @@ def save(cfg):
         json.dump(cfg, f, indent=2)
 
 
+TASK_NAME = "Halo"
+
+
+def _powershell(script):
+    return subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", script],
+                          capture_output=True, text=True, creationflags=0x08000000)  # CREATE_NO_WINDOW
+
+
+def startup_registered():
+    return subprocess.run(["schtasks", "/Query", "/TN", TASK_NAME], capture_output=True,
+                          creationflags=0x08000000).returncode == 0
+
+
 def set_startup(on):
-    """Create/remove the Startup-folder shortcut that runs the island with pythonw (no console)."""
+    """Start Halo at sign-in with a Task Scheduler task. Startup-folder apps are held back by Windows
+    until other startup apps are running (minutes on a busy PC); a logon task starts within seconds."""
+    if os.path.exists(STARTUP_LNK):  # old Startup-folder shortcut
+        os.remove(STARTUP_LNK)
     if not on:
-        if os.path.exists(STARTUP_LNK):
-            os.remove(STARTUP_LNK)
+        _powershell(f"Unregister-ScheduledTask -TaskName '{TASK_NAME}' -Confirm:$false -ErrorAction SilentlyContinue")
         return
-    import comtypes.client
     pythonw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    lnk = comtypes.client.CreateObject("WScript.Shell", dynamic=True).CreateShortcut(STARTUP_LNK)
-    lnk.TargetPath = pythonw
-    lnk.Arguments = f'"{os.path.join(HERE, "run_halo.pyw")}"'  # watchdog restarts it after a crash
-    lnk.WorkingDirectory = HERE
-    lnk.Save()
+    watchdog = os.path.join(HERE, "run_halo.pyw")  # restarts Halo after a crash
+    result = _powershell(
+        f"$a = New-ScheduledTaskAction -Execute '{pythonw}' -Argument '\"{watchdog}\"' -WorkingDirectory '{HERE}'; "
+        "$t = New-ScheduledTaskTrigger -AtLogOn -User \"$env:USERDOMAIN\\$env:USERNAME\"; "
+        # priority 4 = normal (tasks default to 7, below normal); no time limit; works on battery
+        "$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries "
+        "-ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 4; "
+        f"Register-ScheduledTask -TaskName '{TASK_NAME}' -Action $a -Trigger $t -Settings $s "
+        "-Description 'Starts the Halo notch at sign-in' -Force | Out-Null")
+    if result.returncode != 0:
+        raise RuntimeError("Could not create the Halo startup task: " + result.stderr.strip())
 
 
 class SettingsDialog(QDialog):
@@ -129,7 +149,10 @@ class SettingsDialog(QDialog):
         c["shortcuts"] = [[p.strip() for p in l.split("|", 1)]
                           for l in self.shortcuts.toPlainText().splitlines() if "|" in l]
         save(c)
-        set_startup(c["start_with_windows"])
+        try:
+            set_startup(c["start_with_windows"])
+        except Exception as e:
+            QMessageBox.warning(self, "Start with Windows", str(e))
         super().accept()
 
     def docker_cap(self):

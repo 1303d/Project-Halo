@@ -142,7 +142,7 @@ python -m venv .venv
 .venv\Scripts\pythonw run_halo.pyw
 ```
 
-Halo adds itself to the Startup folder on first run — turn that off in ⚙ **Settings**, where you can also set the RAM alert level, your "never close" list, shortcuts, and the glass effect.
+Halo registers a sign-in task (Task Scheduler) on first run, so it is up seconds after you log in — turn that off in ⚙ **Settings**, where you can also set the RAM alert level, your "never close" list, shortcuts, and the glass effect.
 
 <details>
 <summary><b>Under the hood</b></summary>

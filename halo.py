@@ -1176,8 +1176,11 @@ def main():
     app = QApplication(sys.argv)
     app.setQuitOnLastWindowClosed(False)
     cfg = settings.load()
-    if cfg["start_with_windows"] and not os.path.exists(settings.STARTUP_LNK):
-        settings.set_startup(True)
+    if cfg["start_with_windows"] and (os.path.exists(settings.STARTUP_LNK) or not settings.startup_registered()):
+        try:
+            settings.set_startup(True)  # also moves old Startup-folder installs to the faster logon task
+        except Exception as e:
+            log_errors(type(e), e, e.__traceback__)
     island = Island()
     sys.exit(app.exec())
 
